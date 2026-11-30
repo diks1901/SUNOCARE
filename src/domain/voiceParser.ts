@@ -273,8 +273,8 @@ export function looksLikeRepeatedMedicineResponse(answer: string, originalStatem
   const original = normalizeForComparison(originalText);
   if (incoming === original) return true;
 
-  // If the patient names an additional known active ingredient, this may be a valid
-  // concomitant-medicine answer rather than a repetition of the suspected medicine.
+  // If the answer contains a different known ingredient, it may be a legitimate
+  // concomitant-medicine answer; do not classify it as repetition.
   const originalIngredientIds = new Set(
     resolveCanonicalIngredientsFromText(originalText).map((item) => item.id)
   );
@@ -283,7 +283,7 @@ export function looksLikeRepeatedMedicineResponse(answer: string, originalStatem
     return false;
   }
 
-  // Do not block an answer that contains actual information for the current question.
+  // A relevant clinical answer should not be blocked merely because it mentions a medicine.
   const hasClinicalAnswerDetail =
     /\b(pain|ache|swelling|swollen|dizz|nausea|vomit|rash|itch|breathless|fever|headache|weakness|diarrh|constipat|cough|bleed|symptom|side effect|सूजन|दर्द|चक्कर|ವೇದನೆ|ಊತ)\w*\b/i.test(incomingText) ||
     Boolean(parseDateFromUtterance(incomingText)) ||
@@ -292,6 +292,8 @@ export function looksLikeRepeatedMedicineResponse(answer: string, originalStatem
 
   if (hasClinicalAnswerDetail) return false;
 
+  // Same dose plus medicine-like speech is a strong repetition signal even when
+  // browser speech recognition renders "Metformin" as "met farm in"/"midparmin".
   const incomingDose = incoming.match(/\b(\d{2,4}(?:\.\d+)?)\b/)?.[1];
   const originalDose = original.match(/\b(\d{2,4}(?:\.\d+)?)\b/)?.[1];
   if (incomingDose && originalDose && incomingDose === originalDose) {
@@ -302,13 +304,44 @@ export function looksLikeRepeatedMedicineResponse(answer: string, originalStatem
     'i', 'we', 'you', 'the', 'a', 'an', 'my', 'your', 'take', 'taking',
     'am', 'is', 'are', 'medicine', 'tablet', 'mg', 'm', 'g', 'per', 'day',
     'daily', 'time', 'times', 'once', 'twice', 'three', 'two', 'one',
-    'morning', 'evening', 'night', 'with', 'food',
+    'morning', 'evening', 'night', 'with', 'food', 'five', 'hundred',
   ]);
-  const incomingTokens = new Set(incoming.split(' ').filter((token) => token && !ignored.has(token)));
-  const originalTokens = new Set(original.split(' ').filter((token) => token && !ignored.has(token)));
-  const overlap = [...incomingTokens].filter((token) => originalTokens.has(token)).length;
-  const similarity = overlap / Math.max(1, Math.min(incomingTokens.size, originalTokens.size));
+  const coreWords = (value: string) =>
+    value.split(' ').filter((token) => token && !ignored.has(token) && !/^\d+(?:\.\d+)?$/.test(token));
 
+  const originalWords = coreWords(original);
+  const incomingWords = coreWords(incoming);
+  const originalCore = originalWords.join('');
+  const incomingCore = incomingWords.join('');
+
+  // Small edit-distance helper for obvious ASR spelling drift, without changing
+  // the displayed transcript or auto-identifying the medicine.
+  const editDistance = (a: string, b: string): number => {
+    const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i += 1) {
+      let diagonal = row[0];
+      row[0] = i;
+      for (let j = 1; j <= b.length; j += 1) {
+        const above = row[j];
+        row[j] = Math.min(
+          row[j] + 1,
+          row[j - 1] + 1,
+          diagonal + (a[i - 1] === b[j - 1] ? 0 : 1)
+        );
+        diagonal = above;
+      }
+    }
+    return row[b.length];
+  };
+
+  if (originalCore.length >= 6 && incomingCore.length >= 5) {
+    const similarity =
+      1 - editDistance(originalCore, incomingCore) / Math.max(originalCore.length, incomingCore.length);
+    if (similarity >= 0.72) return true;
+  }
+
+  const overlap = incomingWords.filter((token) => originalWords.includes(token)).length;
+  const similarity = overlap / Math.max(1, Math.min(incomingWords.length, originalWords.length));
   return similarity >= 0.6;
 }
 
