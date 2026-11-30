@@ -115,7 +115,7 @@ function normalizeSpokenNumbers(text: string): string {
 export function parseMedicineUtterance(rawText: string): ParsedMedicineUtterance {
   const normalized = normalizeSpokenNumbers(rawText);
 
-  const strengthMatch = normalized.match(/(\d+(?:\.\d+)?)\s*(?:mg|milligrams?|milligram|मिग्रा|एमजी|ಮಿ\.ಗ್ರಾಂ)/i);
+  const strengthMatch = normalized.match(/(\d+(?:\.\d+)?)\s*(?:m\s*g|mg|milligrams?|milligram|मिग्रा|एमजी|ಮಿ\.ಗ್ರಾಂ)/i);
   const strength = strengthMatch ? `${strengthMatch[1]} mg` : null;
 
   let frequency: string | null = null;
@@ -256,6 +256,60 @@ export function parseDateFromUtterance(text: string): string | null {
   }
 
   return null;
+}
+
+export function looksLikeRepeatedMedicineResponse(answer: string, originalStatement: string): boolean {
+  const incomingText = answer.trim();
+  const originalText = originalStatement.trim();
+  if (!incomingText || !originalText) return false;
+
+  const normalizeForComparison = (value: string) =>
+    normalizeSpokenNumbers(value.toLowerCase())
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const incoming = normalizeForComparison(incomingText);
+  const original = normalizeForComparison(originalText);
+  if (incoming === original) return true;
+
+  // If the patient names an additional known active ingredient, this may be a valid
+  // concomitant-medicine answer rather than a repetition of the suspected medicine.
+  const originalIngredientIds = new Set(
+    resolveCanonicalIngredientsFromText(originalText).map((item) => item.id)
+  );
+  const incomingIngredients = resolveCanonicalIngredientsFromText(incomingText);
+  if (incomingIngredients.some((item) => !originalIngredientIds.has(item.id))) {
+    return false;
+  }
+
+  // Do not block an answer that contains actual information for the current question.
+  const hasClinicalAnswerDetail =
+    /\b(pain|ache|swelling|swollen|dizz|nausea|vomit|rash|itch|breathless|fever|headache|weakness|diarrh|constipat|cough|bleed|symptom|side effect|सूजन|दर्द|चक्कर|ವೇದನೆ|ಊತ)\w*\b/i.test(incomingText) ||
+    Boolean(parseDateFromUtterance(incomingText)) ||
+    /\b(today|yesterday|this morning|this afternoon|last night|last week|last month|\d+\s+(?:days?|weeks?|months?|years?)\s+ago|for\s+(?:\d+|one|two|three|a few)\s+(?:hours?|days?|weeks?|months?|years?)|ongoing|still happening|restarted|restart|changed|change|increased|decreased|reduced|stopped|switched|added|no change|no changes|unchanged|not changed)\b/i.test(incomingText) ||
+    /\b(mild|moderate|severe|हल्का|मध्यम|गंभीर|ಸೌಮ್ಯ|ಮಧ್ಯಮ|ತೀವ್ರ)\b/i.test(incomingText);
+
+  if (hasClinicalAnswerDetail) return false;
+
+  const incomingDose = incoming.match(/\b(\d{2,4}(?:\.\d+)?)\b/)?.[1];
+  const originalDose = original.match(/\b(\d{2,4}(?:\.\d+)?)\b/)?.[1];
+  if (incomingDose && originalDose && incomingDose === originalDose) {
+    return true;
+  }
+
+  const ignored = new Set([
+    'i', 'we', 'you', 'the', 'a', 'an', 'my', 'your', 'take', 'taking',
+    'am', 'is', 'are', 'medicine', 'tablet', 'mg', 'm', 'g', 'per', 'day',
+    'daily', 'time', 'times', 'once', 'twice', 'three', 'two', 'one',
+    'morning', 'evening', 'night', 'with', 'food',
+  ]);
+  const incomingTokens = new Set(incoming.split(' ').filter((token) => token && !ignored.has(token)));
+  const originalTokens = new Set(original.split(' ').filter((token) => token && !ignored.has(token)));
+  const overlap = [...incomingTokens].filter((token) => originalTokens.has(token)).length;
+  const similarity = overlap / Math.max(1, Math.min(incomingTokens.size, originalTokens.size));
+
+  return similarity >= 0.6;
 }
 
 export function isSkippedOrUnknownResponse(text: string): boolean {
