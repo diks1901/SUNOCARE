@@ -65,6 +65,46 @@ interface ChatTurn {
   text: string;
 }
 
+function looksLikeRepeatedMedicineAnswer(answer: string, originalStatement: string): boolean {
+  const normalize = (value: string) =>
+    value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const incoming = normalize(answer);
+  const original = normalize(originalStatement);
+  if (!incoming || !original) return false;
+  if (incoming === original) return true;
+
+  const parsedIncoming = parseMedicineUtterance(answer);
+  const parsedOriginal = parseMedicineUtterance(originalStatement);
+  if (
+    parsedIncoming.medicineName &&
+    parsedOriginal.medicineName &&
+    parsedIncoming.medicineName.toLowerCase() !== parsedOriginal.medicineName.toLowerCase()
+  ) {
+    return false;
+  }
+
+  const ignored = new Set([
+    'i', 'we', 'am', 'are', 'the', 'a', 'an', 'my', 'take', 'taking',
+    'medicine', 'tablet', 'per', 'day', 'daily', 'time', 'times',
+  ]);
+  const incomingTokens = new Set(incoming.split(' ').filter((token) => token && !ignored.has(token)));
+  const originalTokens = new Set(original.split(' ').filter((token) => token && !ignored.has(token)));
+  const overlap = [...incomingTokens].filter((token) => originalTokens.has(token)).length;
+  const similarity = overlap / Math.max(1, Math.min(incomingTokens.size, originalTokens.size));
+  if (similarity >= 0.7) return true;
+
+  const hasSymptomDetail =
+    /\b(pain|ache|swelling|swollen|dizz|nausea|vomit|rash|itch|breathless|fever|headache|weakness|diarrh|constipat|cough|bleed)\w*\b/i.test(answer);
+  const repeatsFirstPersonDose =
+    /\b(?:i|we)\s+(?:take|am taking)\b/i.test(answer) &&
+    Boolean(
+      parsedIncoming.strength &&
+      parsedOriginal.strength &&
+      parsedIncoming.strength === parsedOriginal.strength
+    );
+  return repeatsFirstPersonDose && !hasSymptomDetail;
+}
+
 const STEP_ORDER: InterviewStep[] = [
   'medicine',
   'confirm-medicine',
@@ -260,6 +300,18 @@ export function VoiceInterviewView({
   const handleAnswerSubmit = (rawAnswer: string) => {
     const answer = rawAnswer.trim();
     if (!answer) return;
+    setVoiceNotice('');
+
+    if (
+      step !== 'medicine' &&
+      step !== 'confirm-medicine' &&
+      looksLikeRepeatedMedicineAnswer(answer, draft.patientOriginalStatement)
+    ) {
+      setVoiceNotice(
+        'This sounds like the medicine statement repeated, not an answer to the current question. Please answer the question, edit the text, or choose Skip to leave it unknown. The interview has not advanced.'
+      );
+      return;
+    }
 
     // Check emergency patterns with negation and ambiguity support on every utterance
     const emergencyResult = checkEmergencySignals(answer);
@@ -269,6 +321,12 @@ export function VoiceInterviewView({
 
     if (step === 'medicine') {
       const parsed = parseMedicineUtterance(answer);
+      if (!parsed.medicineName) {
+        setVoiceNotice(
+          'I could not confidently identify the medicine name. Please correct the text below to the exact medicine name and strength, then press Send. The interview has not advanced.'
+        );
+        return;
+      }
       const linkResolution = resolveUniqueRegisteredMedicineMatch(answer, medicines, caseId);
       const matchedRegistered = linkResolution.medicine;
       const medLabel =
@@ -314,43 +372,10 @@ export function VoiceInterviewView({
         return;
       }
       if (reply === 'unclear') {
-        const reparsed = parseMedicineUtterance(answer);
-        const relink = resolveUniqueRegisteredMedicineMatch(answer, medicines, caseId);
-        const hasNewMedicineIdentity = Boolean(
-          reparsed.medicineName || relink.status !== 'not-found'
+        setVoiceNotice(
+          'I did not receive a clear Yes or No. Please use the Yes or No confirmation buttons. If the medicine details are wrong, choose No and correct the medicine before continuing.'
         );
-        setDraft((prev) => {
-          const nextLinkedMed = hasNewMedicineIdentity
-            ? relink.medicine
-            : prev.suspectedMedicineId
-            ? medicines.find((m) => m.id === prev.suspectedMedicineId) ?? null
-            : null;
-          return {
-            ...prev,
-            suspectedMedicineId: hasNewMedicineIdentity
-              ? relink.medicine?.id ?? null
-              : prev.suspectedMedicineId,
-            suspectedMedicineName: hasNewMedicineIdentity
-              ? reparsed.medicineName && reparsed.strength
-                ? `${reparsed.medicineName} ${reparsed.strength}`
-                : reparsed.medicineName || answer
-              : prev.suspectedMedicineName,
-            patientOriginalStatement: hasNewMedicineIdentity
-              ? answer
-              : prev.patientOriginalStatement
-              ? `${prev.patientOriginalStatement} (${answer})`
-              : answer,
-            patientReportedFrequency: reparsed.frequency ?? prev.patientReportedFrequency,
-            patientReportedTiming: reparsed.timing ?? prev.patientReportedTiming,
-            savedPrescriptionSchedule: nextLinkedMed
-              ? formatSavedPrescriptionSchedule(nextLinkedMed)
-              : '',
-            medicineStartDate:
-              hasNewMedicineIdentity && relink.medicine?.startDate
-                ? relink.medicine.startDate
-                : prev.medicineStartDate,
-          };
-        });
+        return;
       }
       appendAndAdvance(answer, 'timing-changes');
       return;
@@ -506,9 +531,10 @@ export function VoiceInterviewView({
       const win = window as unknown as {
         SpeechRecognition?: new () => {
           lang: string;
+          continuous: boolean;
           interimResults: boolean;
           maxAlternatives: number;
-          onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+          onresult: ((ev: { results: ArrayLike<(ArrayLike<{ transcript: string }> & { isFinal?: boolean })>; resultIndex?: number }) => void) | null;
           onerror: ((ev: { error: string }) => void) | null;
           onend: (() => void) | null;
           start: () => void;
@@ -516,9 +542,10 @@ export function VoiceInterviewView({
         };
         webkitSpeechRecognition?: new () => {
           lang: string;
+          continuous: boolean;
           interimResults: boolean;
           maxAlternatives: number;
-          onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+          onresult: ((ev: { results: ArrayLike<(ArrayLike<{ transcript: string }> & { isFinal?: boolean })>; resultIndex?: number }) => void) | null;
           onerror: ((ev: { error: string }) => void) | null;
           onend: (() => void) | null;
           start: () => void;
@@ -530,39 +557,38 @@ export function VoiceInterviewView({
 
       const recognition = new SpeechRec();
       recognition.lang = language;
-      recognition.interimResults = true;
+      recognition.continuous = false;
+      recognition.interimResults = false;
       recognition.maxAlternatives = 1;
 
       recognition.onresult = (event) => {
-        let combined = '';
-        let hasFinal = false;
-        for (let i = 0; i < event.results.length; i += 1) {
-          const resultItem = event.results[i] as ArrayLike<{ transcript: string }> & {
-            isFinal?: boolean;
-          };
-          const chunk = resultItem?.[0]?.transcript ?? '';
-          combined += chunk;
-          if (resultItem?.isFinal) {
-            hasFinal = true;
+        const finalChunks: string[] = [];
+        const startIndex = event.resultIndex ?? 0;
+        for (let i = startIndex; i < event.results.length; i += 1) {
+          const resultItem = event.results[i];
+          const chunk = resultItem?.[0]?.transcript?.trim() ?? '';
+          if (resultItem?.isFinal && chunk) {
+            finalChunks.push(chunk);
           }
         }
-        const trimmed = combined.trim();
-        if (trimmed) {
-          setTextInput(trimmed);
-          const liveCheck = checkEmergencySignals(trimmed);
-          if (liveCheck.triggered || liveCheck.ambiguous) {
-            const key = [...liveCheck.matchedPhrases, ...liveCheck.ambiguousPhrases].join('|');
-            if (key !== lastLiveAlertKeyRef.current) {
-              lastLiveAlertKeyRef.current = key;
-              onTriggerEmergencyAlert(liveCheck);
-            }
+        const finalTranscript = finalChunks.join(' ').trim();
+        if (!finalTranscript) {
+          return;
+        }
+
+        // Never auto-submit speech: let the patient review and correct the transcript first.
+        setTextInput(finalTranscript);
+        setVoiceNotice(
+          'Speech captured. Review and correct the text below, then press Send. SUNOCARE will not submit a transcript automatically.'
+        );
+
+        const liveCheck = checkEmergencySignals(finalTranscript);
+        if (liveCheck.triggered || liveCheck.ambiguous) {
+          const key = [...liveCheck.matchedPhrases, ...liveCheck.ambiguousPhrases].join('|');
+          if (key !== lastLiveAlertKeyRef.current) {
+            lastLiveAlertKeyRef.current = key;
+            onTriggerEmergencyAlert(liveCheck);
           }
-          if (hasFinal) {
-            handleAnswerSubmit(trimmed);
-          }
-        } else if (hasFinal) {
-          const fallback = handleVoiceCaptureFailure('no-speech');
-          setVoiceNotice(fallback.userMessage);
         }
       };
 
