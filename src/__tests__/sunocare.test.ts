@@ -41,6 +41,7 @@ import {
 } from '../domain/storage';
 import { buildTimelineFromRecords, detectTemporalOverlaps } from '../domain/timelineEngine';
 import {
+  looksLikeRepeatedMedicineResponse,
   doesAnswerIndicateMedicineChange,
   handleVoiceCaptureFailure,
   isSkippedOrUnknownResponse,
@@ -81,6 +82,21 @@ function makeMedicine(overrides: Partial<RegisteredMedicine>): RegisteredMedicin
     ...overrides,
   };
 }
+
+describe('Voice interview answer relevance guards', () => {
+  it('recognizes repeated Metformin speech despite browser transcription spelling drift', () => {
+    const original = 'I take Metformin 500 mg two times per day.';
+    expect(looksLikeRepeatedMedicineResponse('met farm in five hundred m g', original)).toBe(true);
+    expect(looksLikeRepeatedMedicineResponse('I take midparmin five hundred mg two times per day', original)).toBe(true);
+    expect(looksLikeRepeatedMedicineResponse('high take midfermin by hundred mg', original)).toBe(true);
+  });
+
+  it('allows relevant symptom and different-medicine answers', () => {
+    const original = 'I take Metformin 500 mg two times per day.';
+    expect(looksLikeRepeatedMedicineResponse('I have nausea and stomach pain', original)).toBe(false);
+    expect(looksLikeRepeatedMedicineResponse('I also take Atorvastatin 10 mg at night', original)).toBe(false);
+  });
+});
 
 describe('SUNOCARE Core Safety & Domain Suite', () => {
   it('1. separates generic identities, reference-linked labels, unverified aliases, patient-entered, and unknown entries', () => {
