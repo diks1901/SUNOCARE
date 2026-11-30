@@ -36,6 +36,14 @@ export const CANONICAL_INGREDIENTS: Record<string, CanonicalIngredient> = {
       'obimet',
       'cetapin',
       'glucophage',
+      // Explicitly unverified browser speech-to-text variants observed in testing.
+      // These aliases only support a confirmation prompt; they do not verify a product.
+      'met farm in',
+      'midparmin',
+      'midfermin',
+      'medfarm in',
+      'midformin',
+      'met for min',
       'मेटफॉर्मिन',
       'मेटफार्मिन',
       'ಮೆಟ್‌ಫಾರ್ಮಿನ್',
@@ -174,6 +182,13 @@ export const MEDICINE_CATALOGUE: CatalogueMedicine[] = [
       'obimet',
       'cetapin',
       'glucophage',
+      // Unverified speech-recognition spellings; patient confirmation is still required.
+      'met farm in',
+      'midparmin',
+      'midfermin',
+      'medfarm in',
+      'midformin',
+      'met for min',
       'मेटफॉर्मिन',
       'मेटफार्मिन',
       'ಮೆಟ್‌ಫಾರ್ಮಿನ್',
