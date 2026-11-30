@@ -292,6 +292,15 @@ export function looksLikeRepeatedMedicineResponse(answer: string, originalStatem
 
   if (hasClinicalAnswerDetail) return false;
 
+  // Common browser ASR distortions of "Metformin" observed in the interview
+  // (e.g. "met farm in", "midparmin", "midfermin", "medfarm in").
+  // This is used only to detect repetition; it never auto-identifies a medicine.
+  const metforminAsrVariant = (value: string) =>
+    /(?:met\s*farm\s*in|midparmin|midfermin|medfarm\s*in|medformin|midformin|metformin[e]?|met\s*for\s*min)/i.test(value);
+  if (metforminAsrVariant(originalText) && metforminAsrVariant(incomingText)) {
+    return true;
+  }
+
   // Same dose plus medicine-like speech is a strong repetition signal even when
   // browser speech recognition renders "Metformin" as "met farm in"/"midparmin".
   const incomingDose = incoming.match(/\b(\d{2,4}(?:\.\d+)?)\b/)?.[1];
