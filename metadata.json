@@ -1,0 +1,6 @@
+{
+  "name": "SUNOCARE",
+  "description": "Voice-first medicine safety and suspected adverse drug reaction reporting assistant.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}
