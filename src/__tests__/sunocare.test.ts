@@ -89,6 +89,8 @@ describe('Voice interview answer relevance guards', () => {
     expect(looksLikeRepeatedMedicineResponse('met farm in five hundred m g', original)).toBe(true);
     expect(looksLikeRepeatedMedicineResponse('I take midparmin five hundred mg two times per day', original)).toBe(true);
     expect(looksLikeRepeatedMedicineResponse('high take midfermin by hundred mg', original)).toBe(true);
+    expect(looksLikeRepeatedMedicineResponse('high take midfermin by hundred mg', 'I take midparmin five hundred mg two times per day')).toBe(true);
+    expect(looksLikeRepeatedMedicineResponse("I'll take medfarm in five hundred m g", original)).toBe(true);
   });
 
   it('allows relevant symptom and different-medicine answers', () => {
