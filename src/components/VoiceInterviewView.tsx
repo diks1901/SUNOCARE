@@ -23,6 +23,7 @@ import {
   handleVoiceCaptureFailure,
   interpretConfirmationReply,
   isSkippedOrUnknownResponse,
+  looksLikeRepeatedMedicineResponse,
   parseDateFromUtterance,
   parseMedicineUtterance,
   VoiceCaptureErrorReason,
@@ -66,57 +67,8 @@ interface ChatTurn {
 }
 
 function looksLikeRepeatedMedicineAnswer(answer: string, originalStatement: string): boolean {
-  const normalize = (value: string) =>
-    value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const incoming = normalize(answer);
-  const original = normalize(originalStatement);
-  if (!incoming || !original) return false;
-  if (incoming === original) return true;
-
-  const parsedIncoming = parseMedicineUtterance(answer);
-  const parsedOriginal = parseMedicineUtterance(originalStatement);
-  if (
-    parsedIncoming.medicineName &&
-    parsedOriginal.medicineName &&
-    parsedIncoming.medicineName.toLowerCase() !== parsedOriginal.medicineName.toLowerCase()
-  ) {
-    return false;
-  }
-
-  const ignored = new Set([
-    'i', 'we', 'am', 'are', 'the', 'a', 'an', 'my', 'take', 'taking',
-    'medicine', 'tablet', 'per', 'day', 'daily', 'time', 'times',
-  ]);
-  const incomingTokens = new Set(incoming.split(' ').filter((token) => token && !ignored.has(token)));
-  const originalTokens = new Set(original.split(' ').filter((token) => token && !ignored.has(token)));
-  const overlap = [...incomingTokens].filter((token) => originalTokens.has(token)).length;
-  const similarity = overlap / Math.max(1, Math.min(incomingTokens.size, originalTokens.size));
-  if (similarity >= 0.7) return true;
-
-  const hasSymptomDetail =
-    /\b(pain|ache|swelling|swollen|dizz|nausea|vomit|rash|itch|breathless|fever|headache|weakness|diarrh|constipat|cough|bleed)\w*\b/i.test(answer);
-  const repeatsFirstPersonDose =
-    /\b(?:i|we)\s+(?:take|am taking)\b/i.test(answer) &&
-    Boolean(
-      parsedIncoming.strength &&
-      parsedOriginal.strength &&
-      parsedIncoming.strength === parsedOriginal.strength
-    );
-  return repeatsFirstPersonDose && !hasSymptomDetail;
+  return looksLikeRepeatedMedicineResponse(answer, originalStatement);
 }
-
-const STEP_ORDER: InterviewStep[] = [
-  'medicine',
-  'confirm-medicine',
-  'timing-changes',
-  'symptoms',
-  'onset',
-  'duration-frequency',
-  'severity',
-  'other-medicines',
-  'comments',
-  'review',
-];
 
 function getStepPrompt(step: InterviewStep, language: SupportedLanguage, pendingSummary?: string): string {
   if (language === 'hi-IN') {
@@ -388,10 +340,17 @@ export function VoiceInterviewView({
       }
       const parsedDate = parseDateFromUtterance(answer);
       const hasChange = doesAnswerIndicateMedicineChange(answer);
+      const explicitlyNoChange = /\b(no\s+change|no\s+changes|unchanged|not\s+changed|none)\b/i.test(answer);
+      if (!parsedDate && !hasChange && !explicitlyNoChange) {
+        setVoiceNotice(
+          'I could not identify a medicine start date or a recent change in that answer. Please enter a date such as 1 August 2026, describe a specific change, say “no recent change”, or choose Skip. I have not saved this answer or advanced the interview.'
+        );
+        return;
+      }
       const timingFreqParsed = parseMedicineUtterance(answer);
       setDraft((prev) => ({
         ...prev,
-        medicineStartDate: parsedDate ?? (prev.medicineStartDate || answer),
+        medicineStartDate: parsedDate ?? prev.medicineStartDate,
         doseOrFormulationChanges: hasChange ? answer : prev.doseOrFormulationChanges,
         patientReportedFrequency:
           prev.patientReportedFrequency || timingFreqParsed.frequency || '',
